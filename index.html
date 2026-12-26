@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>NPRU EV - Phone GPS Sync (2s)</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    h1 {
+      font-size: 1.15rem;
+      margin: 0 0 12px;
+      color: var(--accent);
+      text-align: center;
+    }
+    .card {
+      background: var(--card);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 12px;
+      border: 1px solid #334155;
+    }
+    .badges {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .badge {
+      text-align: center;
+      padding: 8px 6px;
+      border-radius: 8px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: #0f172a;
+      border: 1px solid #475569;
+    }
+    .badge.ok { border-color: var(--ok); color: var(--ok); }
+    .badge.warn { border-color: var(--warn); color: var(--warn); }
+    .badge.err { border-color: var(--err); color: var(--err); }
+    label {
+      display: block;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    input[type="text"] {
+      width: 100%;
+      padding: 10px;
+      border-radius: 8px;
+      border: 1px solid #475569;
+      background: #0f172a;
+      color: var(--text);
+      font-size: 0.95rem;
+      margin-bottom: 10px;
+    }
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    .btn-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    button {
+      padding: 12px;
+      border: none;
+      border-radius: 10px;
+      font-size: 1rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    #startBtn { background: var(--ok); color: #052e16; }
+    #stopBtn { background: var(--err); color: #ffffff; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    .metric {
+      background: #0f172a;
+      border-radius: 8px;
+      padding: 10px;
+    }
+    .metric .k { font-size: 0.72rem; color: var(--muted); }
+    .metric .v { font-size: 1.05rem; font-weight: 700; margin-top: 2px; word-break: break-all; }
+    pre {
+      margin: 8px 0 0;
+      padding: 10px;
+      border-radius: 8px;
+      background: #020617;
+      color: #a5f3fc;
+      font-size: 0.76rem;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+      max-height: 150px;
+    }
+    .hint {
+      font-size: 0.76rem;
+      color: var(--muted);
+      margin-top: 8px;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+  <h1>NPRU EV — Phone GPS (ซิงก์ขอบวินาทีคู่)</h1>
+
+  <div class="badges">
+    <div id="mqttBadge" class="badge">MQTT: รอเริ่ม</div>
+    <div id="gpsBadge" class="badge">GPS: รอเริ่ม</div>
+    <div id="wakeBadge" class="badge">จอ: ปกติ</div>
+  </div>
+
+  <div class="card">
+    <label for="topicInput">MQTT Topic</label>
+    <input id="topicInput" type="text" value="npru/ev/phone" autocomplete="off" />
+
+    <div class="check-row">
+      <input id="idleToggle" type="checkbox" checked />
+      <label for="idleToggle" style="margin:0;">เข้าโหมด IDLE เมื่อความเร็ว &lt; 2 km/h เกิน 5 นาที (เหมือน ESP32)</label>
+    </div>
+
+    <div class="check-row">
+      <input id="extraFieldsToggle" type="checkbox" checked />
+      <label for="extraFieldsToggle" style="margin:0;">แนบฟิลด์ <code>acc</code> และ <code>mode</code> เพิ่มใน JSON</label>
+    </div>
+
+    <div class="btn-row" style="margin-top: 12px;">
+      <button id="startBtn">เริ่มส่ง GPS</button>
+      <button id="stopBtn" disabled>หยุด</button>
+    </div>
+    <div class="hint">
+      * ต้องเปิดผ่าน <b>HTTPS</b> (หรือ localhost) มือถือจึงจะอนุญาตใช้ GPS และ Wake Lock<br />
+      * ส่งตรงขอบวินาทีคู่ตามนาฬิกามือถือ (:00, :02, :04, ...) เพื่อเทียบกับ MicroPython และ C
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="grid">
+      <div class="metric"><div class="k">Latitude</div><div id="valLat" class="v">--</div></div>
+      <div class="metric"><div class="k">Longitude</div><div id="valLon" class="v">--</div></div>
+      <div class="metric"><div class="k">Speed (km/h)</div><div id="valSpd" class="v">--</div></div>
+      <div class="metric"><div class="k">Accuracy (±m)</div><div id="valAcc" class="v">--</div></div>
+      <div class="metric"><div class="k">เวลาไทยล่าสุด (GPS/Clock)</div><div id="valTime" class="v">--:--:--</div></div>
+      <div class="metric"><div class="k">สถานะ / อายุพิกัด</div><div id="valState" class="v">STOPPED</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="font-size:0.8rem; color:var(--muted);">Log การส่งล่าสุด (ซิงก์ทุกวินาทีคู่)</div>
+    <pre id="logBox">พร้อมทำงาน...</pre>
+  </div>
+
+  <script>
+    // ---------------- 1. HiveMQ Cloud Config (WSS สำหรับเบราว์เซอร์) ----------------
+    const MQTT_URL  = 'wss://772cedfd53934e2190d8c30958766728.s1.eu.hivemq.cloud:8884/mqtt';
+    const MQTT_USER = 'bus01';
+    const MQTT_PASS = '12345678';
+
+    // เกณฑ์เดียวกับโค้ด MicroPython และ Arduino C
+    const IDLE_TIMEOUT_MS = 300000; // หยุดนิ่งเกิน 5 นาทีถือเป็น IDLE
+    const SPEED_THRESHOLD = 2.0;    // ความเร็วต่ำกว่า 2 km/h
+    const STALE_WARN_MS   = 5000;   // แจ้งเตือนเมื่อไม่มีพิกัดใหม่เกิน 5 วินาที
+
+    // ---------------- 2. State ----------------
+    let mqttClient = null;
+    let isMqttConnected = false;
+    let isRunning = false;
+    let watchId = null;
+    let syncTimeoutId = null;
+    let uiTimerId = null;
+    let wakeLock = null;
+
+    let latestFix = null;       // { lat, lon, speedKmh, acc, receivedAtMs }
+    let lastSentEpochSec = -1;
+    let stopStartMs = null;
+    let isIdle = false;
+    let logLines = [];
+
+    const clientId = 'phone_gps_' + Math.random().toString(16).slice(2, 10);
+
+    // ---------------- 3. DOM Elements ----------------
+    const mqttBadge = document.getElementById('mqttBadge');
+    const gpsBadge = document.getElementById('gpsBadge');
+    const wakeBadge = document.getElementById('wakeBadge');
+    const topicInput = document.getElementById('topicInput');
+    const idleToggle = document.getElementById('idleToggle');
+    const extraFieldsToggle = document.getElementById('extraFieldsToggle');
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const valLat = document.getElementById('valLat');
+    const valLon = document.getElementById('valLon');
+    const valSpd = document.getElementById('valSpd');
+    const valAcc = document.getElementById('valAcc');
+    const valTime = document.getElementById('valTime');
+    const valState = document.getElementById('valState');
+    const logBox = document.getElementById('logBox');
+
+    // ---------------- 4. Helpers ----------------
+    function setBadge(el, text, cls) {
+      el.textContent = text;
+      el.className = 'badge' + (cls ? ' ' + cls : '');
+    }
+
+    function addLog(msg) {
+      const ts = formatBangkokTime(Date.now());
+      logLines.unshift(`[${ts}] ${msg}`);
+      if (logLines.length > 10) logLines.pop();
+      logBox.textContent = logLines.join('\n');
+    }
+
+    // แปลงเป็นเวลาไทย UTC+7 (HH:MM:SS) ให้ตรงรูปแบบกับ ESP32 ทุกเครื่อง
+    function formatBangkokTime(epochMs) {
+      const secUtc = Math.floor(epochMs / 1000);
+      const secTH = (secUtc + 7 * 3600) % 86400;
+      const h = Math.floor(secTH / 3600);
+      const m = Math.floor((secTH % 3600) / 60);
+      const s = secTH % 60;
+      return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+
+    async function requestWakeLock() {
+      if (!('wakeLock' in navigator)) {
+        setBadge(wakeBadge, 'จอ: ไม่รองรับ', 'warn');
+        return;
+      }
+      try {
+        wakeLock = await navigator.wakeLock.request('screen');
+        setBadge(wakeBadge, 'จอ: เปิดค้าง', 'ok');
+        wakeLock.addEventListener('release', () => {
+          setBadge(wakeBadge, 'จอ: ปลดล็อก', 'warn');
+        });
+      } catch (err) {
+        setBadge(wakeBadge, 'จอ: ล็อกไม่ได้', 'warn');
+      }
+    }
+
+    async function releaseWakeLock() {
+      if (wakeLock) {
+        try { await wakeLock.release(); } catch (_) {}
+        wakeLock = null;
+      }
+      setBadge(wakeBadge, 'จอ: ปกติ', '');
+    }
+
+    // ---------------- 5. MQTT Connection ----------------
+    function connectMQTT() {
+      if (typeof mqtt === 'undefined') {
+        setBadge(mqttBadge, 'MQTT: โหลดไม่ได้', 'err');
+        addLog('โหลดไลบรารี mqtt.js ไม่สำเร็จ (เช็กอินเทอร์เน็ต)');
+        return;
+      }
+
+      setBadge(mqttBadge, 'MQTT: กำลังต่อ', 'warn');
+      mqttClient = mqtt.connect(MQTT_URL, {
+        clientId,
+        username: MQTT_USER,
+        password: MQTT_PASS,
+        clean: true,
+        keepalive: 60,
+        reconnectPeriod: 2000,
+        connectTimeout: 5000
+      });
+
+      mqttClient.on('connect', () => {
+        isMqttConnected = true;
+        setBadge(mqttBadge, 'MQTT: เชื่อมแล้ว', 'ok');
+        addLog(`เชื่อมต่อ HiveMQ Cloud แล้ว (${clientId})`);
+      });
+
+      mqttClient.on('reconnect', () => {
+        isMqttConnected = false;
+        setBadge(mqttBadge, 'MQTT: ต่อใหม่...', 'warn');
+      });
+
+      mqttClient.on('offline', () => {
+        isMqttConnected = false;
+        setBadge(mqttBadge, 'MQTT: ออฟไลน์', 'err');
+      });
+
+      mqttClient.on('error', (err) => {
+        isMqttConnected = false;
+        setBadge(mqttBadge, 'MQTT: ผิดพลาด', 'err');
+        addLog(`MQTT Error: ${err.message || err}`);
+      });
+    }
+
+    // ---------------- 6. Phone GPS Tracking ----------------
+    function startGPS() {
+      if (!navigator.geolocation) {
+        setBadge(gpsBadge, 'GPS: ไม่รองรับ', 'err');
+        addLog('เบราว์เซอร์นี้ไม่รองรับ Geolocation API');
+        return;
+      }
+
+      setBadge(gpsBadge, 'GPS: กำลังจับ...', 'warn');
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          const { latitude, longitude, speed, accuracy } = pos.coords;
+          if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || (latitude === 0 && longitude === 0)) {
+            return;
+          }
+
+          // เบราว์เซอร์คืนค่า speed เป็น m/s (หรือ null) -> แปลงเป็น km/h ให้ตรงกับ ESP32
+          const speedKmh = (speed !== null && Number.isFinite(speed) && speed >= 0) ? speed * 3.6 : 0;
+
+          latestFix = {
+            lat: latitude,
+            lon: longitude,
+            speedKmh,
+            acc: Number.isFinite(accuracy) ? accuracy : null,
+            receivedAtMs: Date.now()
+          };
+
+          setBadge(gpsBadge, `GPS: ±${latestFix.acc !== null ? Math.round(latestFix.acc) : '?'}m`, 'ok');
+
+          // อัปเดตสถานะ IDLE เมื่อรับพิกัดใหม่
+          updateIdleState(speedKmh, Date.now());
+        },
+        (err) => {
+          const msgMap = {
+            1: 'ไม่ได้รับอนุญาตใช้ตำแหน่ง (Permission Denied)',
+            2: 'สัญญาณ GPS ขาดหาย',
+            3: 'หมดเวลารอพิกัด GPS'
+          };
+          setBadge(gpsBadge, 'GPS: Error', 'err');
+          addLog(`GPS Error: ${msgMap[err.code] || err.message}`);
+        },
+        {
+          enableHighAccuracy: true,
+          maximumAge: 1000,   // ไม่ใช้พิกัดเก่าที่แคชเกิน 1 วินาที
+          timeout: 10000
+        }
+      );
+    }
+
+    function updateIdleState(speedKmh, nowMs) {
+      if (!idleToggle.checked) {
+        stopStartMs = null;
+        isIdle = false;
+        return;
+      }
+      if (speedKmh < SPEED_THRESHOLD) {
+        if (stopStartMs === null) {
+          stopStartMs = nowMs;
+        } else if ((nowMs - stopStartMs >= IDLE_TIMEOUT_MS) && !isIdle) {
+          isIdle = true;
+          addLog('[IDLE MODE] หยุดนิ่งเกิน 5 นาที พักการส่ง');
+        }
+      } else {
+        if (isIdle || stopStartMs !== null) {
+          stopStartMs = null;
+          if (isIdle) {
+            isIdle = false;
+            addLog('[ACTIVE] เริ่มเคลื่อนที่ กลับมาส่งปกติ');
+          }
+        }
+      }
+    }
+
+    // ---------------- 7. Even-Second Sync Scheduler (:00, :02, :04, ...) ----------------
+    function sendIfReady(nowMs) {
+      if (!latestFix) {
+        addLog('ข้ามรอบ: ยังไม่ได้รับพิกัด GPS');
+        return;
+      }
+
+      updateIdleState(latestFix.speedKmh, nowMs);
+      if (isIdle) return;
+
+      const gpsTime = formatBangkokTime(nowMs);
+      const data = {
+        lat: Number(latestFix.lat.toFixed(6)),
+        lon: Number(latestFix.lon.toFixed(6)),
+        speed: Number(latestFix.speedKmh.toFixed(1)),
+        sat: 0, // Web Geolocation API ไม่มีจำนวนดาวเทียม จึงใส่ 0 ให้โครงสร้างตรงกับ ESP32
+        updatedAt: gpsTime
+      };
+
+      if (extraFieldsToggle.checked) {
+        data.mode = 'PHONE';
+        if (latestFix.acc !== null) {
+          data.acc = Number(latestFix.acc.toFixed(1));
+        }
+      }
+
+      const payload = JSON.stringify(data);
+      const topic = topicInput.value.trim() || 'npru/ev/phone';
+
+      if (isMqttConnected && mqttClient) {
+        mqttClient.publish(topic, payload, { qos: 0 });
+        addLog(`-> ${topic}: ${payload}`);
+      } else {
+        addLog(`[Skip] MQTT offline at ${gpsTime}`);
+      }
+
+      valTime.textContent = gpsTime;
+    }
+
+    function onEvenSecondTick() {
+      if (!isRunning) return;
+
+      const nowMs = Date.now();
+      const epochSec = Math.floor(nowMs / 1000);
+
+      // ส่งเฉพาะวินาทีคู่ และกันส่งซ้ำในวินาทีเดียวกัน
+      if ((epochSec % 2 === 0) && (epochSec !== lastSentEpochSec)) {
+        lastSentEpochSec = epochSec;
+        sendIfReady(nowMs);
+      }
+      scheduleNextEvenSecond();
+    }
+
+    function scheduleNextEvenSecond() {
+      if (!isRunning) return;
+      // เผื่อ +5 ms เพื่อให้ตื่นหลังขอบวินาทีคู่พอดี ไม่เผลอตื่นก่อน 1-2 ms
+      const waitMs = 2000 - (Date.now() % 2000) + 5;
+      syncTimeoutId = setTimeout(onEvenSecondTick, waitMs);
+    }
+
+    function updateUiMetrics() {
+      if (!latestFix) {
+        valState.textContent = isRunning ? 'ค้นหา GPS...' : 'STOPPED';
+        return;
+      }
+      const ageSec = ((Date.now() - latestFix.receivedAtMs) / 1000).toFixed(1);
+      valLat.textContent = latestFix.lat.toFixed(6);
+      valLon.textContent = latestFix.lon.toFixed(6);
+      valSpd.textContent = latestFix.speedKmh.toFixed(1);
+      valAcc.textContent = latestFix.acc !== null ? latestFix.acc.toFixed(1) : '--';
+
+      if (isIdle) {
+        valState.textContent = `IDLE (${ageSec}s)`;
+      } else if (Date.now() - latestFix.receivedAtMs > STALE_WARN_MS) {
+        valState.textContent = `ค่าเดิม (${ageSec}s)`;
+        setBadge(gpsBadge, `GPS: นิ่ง ${Math.round(ageSec)}s`, 'warn');
+      } else {
+        valState.textContent = `ACTIVE (${ageSec}s)`;
+      }
+    }
+
+    // ---------------- 8. Controls ----------------
+    async function startAll() {
+      if (isRunning) return;
+      isRunning = true;
+      lastSentEpochSec = -1;
+      stopStartMs = null;
+      isIdle = false;
+
+      startBtn.disabled = true;
+      stopBtn.disabled = false;
+      topicInput.disabled = true;
+
+      await requestWakeLock();
+      connectMQTT();
+      startGPS();
+      scheduleNextEvenSecond();
+      uiTimerId = setInterval(updateUiMetrics, 500);
+      addLog('เริ่มจับพิกัดและตั้งเวลาซิงก์ขอบวินาทีคู่แล้ว');
+    }
+
+    async function stopAll() {
+      isRunning = false;
+      if (syncTimeoutId) { clearTimeout(syncTimeoutId); syncTimeoutId = null; }
+      if (uiTimerId) { clearInterval(uiTimerId); uiTimerId = null; }
+      if (watchId !== null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+      if (mqttClient) {
+        try { mqttClient.end(true); } catch (_) {}
+        mqttClient = null;
+      }
+      isMqttConnected = false;
+      await releaseWakeLock();
+
+      setBadge(mqttBadge, 'MQTT: หยุดแล้ว', '');
+      setBadge(gpsBadge, 'GPS: หยุดแล้ว', '');
+      valState.textContent = 'STOPPED';
+
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+      topicInput.disabled = false;
+      addLog('หยุดการทำงานแล้ว');
+    }
+
+    startBtn.addEventListener('click', startAll);
+    stopBtn.addEventListener('click', stopAll);
+    idleToggle.addEventListener('change', () => {
+      if (!idleToggle.checked) {
+        stopStartMs = null;
+        isIdle = false;
+      }
+    });
+
+    // ขอ Wake Lock ใหม่เมื่อสลับหน้าจอกลับมาที่แท็บนี้ระหว่างทดสอบ
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && isRunning) {
+        requestWakeLock();
+      }
+    });
+  </script>
+</body>
+</html>
